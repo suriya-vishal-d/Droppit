@@ -13,6 +13,8 @@ import androidx.core.view.WindowInsetsCompat
 import com.example.droppit.core.NameGenerator
 import com.example.droppit.core.Peer
 import com.example.droppit.network.NsdDiscoveryManager
+import java.io.IOException
+import java.net.ServerSocket
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -26,6 +28,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var deviceName: String
     private lateinit var nsdManager: NsdDiscoveryManager
+    private var serverSocket: ServerSocket? = null
+    private var listeningPort: Int = 0
 
     private val peers = LinkedHashMap<String, Peer>()
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -48,7 +52,14 @@ class MainActivity : AppCompatActivity() {
         tvLog = findViewById(R.id.tvLog)
 
         deviceName = savedInstanceState?.getString(KEY_DEVICE_NAME) ?: NameGenerator.generate()
-        tvIdentity.text = "Name: $deviceName\nPort: $DISCOVERY_TEST_PORT (placeholder)"
+        try {
+            val socket = ServerSocket(0)
+            serverSocket = socket
+            listeningPort = socket.localPort
+        } catch (e: IOException) {
+            appendLog("ERROR: Could not bind server socket: ${e.message}")
+        }
+        tvIdentity.text = "Name: $deviceName\nPort: $listeningPort"
 
         nsdManager = NsdDiscoveryManager(applicationContext).apply {
             onPeerFound = { peer ->
@@ -75,7 +86,9 @@ class MainActivity : AppCompatActivity() {
 
         renderPeers()
 
-        nsdManager.startRegistration(deviceName, DISCOVERY_TEST_PORT)
+        if (listeningPort > 0) {
+            nsdManager.startRegistration(deviceName, listeningPort)
+        }
         nsdManager.startDiscovery()
     }
 
@@ -86,6 +99,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         nsdManager.stopAll()
+        try {
+            serverSocket?.close()
+        } catch (_: IOException) {
+        }
+        serverSocket = null
         super.onDestroy()
     }
 
@@ -144,7 +162,5 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val KEY_DEVICE_NAME = "device_name"
-        // NSD requires a port > 0 to register; replaced with the real ServerSocket port when TCP is added.
-        private const val DISCOVERY_TEST_PORT = 45678
     }
 }
