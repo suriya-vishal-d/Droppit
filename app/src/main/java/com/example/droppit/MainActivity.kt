@@ -74,22 +74,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         renderPeers()
-    }
 
-    override fun onStart() {
-        super.onStart()
         nsdManager.startRegistration(deviceName, DISCOVERY_TEST_PORT)
         nsdManager.startDiscovery()
-    }
-
-    override fun onStop() {
-        nsdManager.stopAll()
-        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(KEY_DEVICE_NAME, deviceName)
+    }
+
+    override fun onDestroy() {
+        nsdManager.stopAll()
+        super.onDestroy()
     }
 
     private fun renderPeers() {
