@@ -6,6 +6,8 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.util.Log
 import com.example.droppit.core.Peer
+import java.net.NetworkInterface
+import java.net.SocketException
 
 class NsdDiscoveryManager(context: Context) {
 
@@ -186,13 +188,17 @@ class NsdDiscoveryManager(context: Context) {
             override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                 val host = serviceInfo.host?.hostAddress
                 if (host != null && serviceInfo.serviceName != registeredServiceName) {
-                    val peer = Peer(
-                        name = serviceInfo.serviceName,
-                        host = host,
-                        port = serviceInfo.port
-                    )
-                    log("Peer resolved: ${peer.name} (${peer.host}:${peer.port})")
-                    onPeerFound?.invoke(peer)
+                    if (isLocalIp(host)) {
+                        log("Ignored self peer: ${serviceInfo.serviceName} ($host:${serviceInfo.port})")
+                    } else {
+                        val peer = Peer(
+                            name = serviceInfo.serviceName,
+                            host = host,
+                            port = serviceInfo.port
+                        )
+                        log("Peer resolved: ${peer.name} (${peer.host}:${peer.port})")
+                        onPeerFound?.invoke(peer)
+                    }
                 }
                 synchronized(resolveLock) {
                     isResolving = false
@@ -202,6 +208,26 @@ class NsdDiscoveryManager(context: Context) {
         }
 
         nsdManager.resolveService(next, resolveListener)
+    }
+
+    private fun isLocalIp(address: String): Boolean {
+        val target = address.substringBefore('%')
+        return try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return false
+            while (interfaces.hasMoreElements()) {
+                val addresses = interfaces.nextElement().inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val local = addresses.nextElement().hostAddress?.substringBefore('%')
+                    if (local == target) {
+                        return true
+                    }
+                }
+            }
+            false
+        } catch (e: SocketException) {
+            Log.w(TAG, "Could not enumerate network interfaces", e)
+            false
+        }
     }
 
     private fun acquireMulticastLock() {
