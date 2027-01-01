@@ -1,17 +1,54 @@
-*.iml
-.gradle
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
-local.properties
-context.txt
 
+# Gradle & Kotlin build caches
+.gradle/
+.kotlin/
+**/build/
+captures/
+.externalNativeBuild/
+.cxx/
+output-metadata.json
+
+# Built artifacts
+*.apk
+*.aab
+*.aar
+*.ap_
+*.class
+*.dex
+
+# Local machine config & IDE metadata
+local.properties
+*.iml
+.idea/
+# If you ever want to keep a shared run config, uncomment below:
+# !.idea/runConfigurations/
+
+# Secrets, signing & configs
+*.jks
+*.keystore
+*.p12
+*.key
+keystore.properties
+*.env
+*.env.*
+secrets.properties
+google-services.json
+
+# Profiling & logs
+*.hprof
+*.log
+
+# OS & editor temp files
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.orig
+
+#test
+
+/test
+
+# context
+
+context.txt
