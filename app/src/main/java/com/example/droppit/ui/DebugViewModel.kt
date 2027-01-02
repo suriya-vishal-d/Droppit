@@ -20,12 +20,19 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+data class PendingRequest(
+    val connectionId: String,
+    val host: String,
+    val port: Int
+)
+
 data class DebugUiState(
     val deviceName: String = "",
     val localIp: String = "unknown",
     val serverPort: Int? = null,
     val isStarted: Boolean = false,
     val peers: List<Peer> = emptyList(),
+    val pendingRequests: List<PendingRequest> = emptyList(),
     val currentConnectionId: String? = null,
     val logs: List<String> = emptyList()
 )
@@ -134,6 +141,20 @@ class DebugViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun acceptConnection(connectionId: String) {
+        _uiState.update { state ->
+            state.copy(pendingRequests = state.pendingRequests.filterNot { it.connectionId == connectionId })
+        }
+        tcpManager.acceptConnection(connectionId)
+    }
+
+    fun rejectConnection(connectionId: String) {
+        _uiState.update { state ->
+            state.copy(pendingRequests = state.pendingRequests.filterNot { it.connectionId == connectionId })
+        }
+        tcpManager.rejectConnection(connectionId)
+    }
+
     fun disconnect() {
         val connectionId = _uiState.value.currentConnectionId ?: return
         tcpManager.disconnect(connectionId)
@@ -150,8 +171,25 @@ class DebugViewModel(application: Application) : AndroidViewModel(application) {
                 appendLog("TCP ServerStarted: port ${event.port}")
             }
 
+            is TcpEvent.ConnectionRequested -> {
+                val request = PendingRequest(
+                    connectionId = event.connectionId,
+                    host = event.host,
+                    port = event.port
+                )
+                _uiState.update { state ->
+                    state.copy(pendingRequests = state.pendingRequests + request)
+                }
+                appendLog("TCP Incoming request: ${event.connectionId}")
+            }
+
             is TcpEvent.Connected -> {
-                _uiState.update { it.copy(currentConnectionId = event.connectionId) }
+                _uiState.update { state ->
+                    state.copy(
+                        currentConnectionId = event.connectionId,
+                        pendingRequests = state.pendingRequests.filterNot { it.connectionId == event.connectionId }
+                    )
+                }
                 val direction = if (event.isIncoming) "in" else "out"
                 appendLog("TCP Connected ($direction): ${event.connectionId}")
             }
@@ -162,11 +200,10 @@ class DebugViewModel(application: Application) : AndroidViewModel(application) {
 
             is TcpEvent.Disconnected -> {
                 _uiState.update { state ->
-                    if (state.currentConnectionId == event.connectionId) {
-                        state.copy(currentConnectionId = null)
-                    } else {
-                        state
-                    }
+                    state.copy(
+                        currentConnectionId = if (state.currentConnectionId == event.connectionId) null else state.currentConnectionId,
+                        pendingRequests = state.pendingRequests.filterNot { it.connectionId == event.connectionId }
+                    )
                 }
                 val reason = event.reason ?: "unknown"
                 appendLog("TCP Disconnected [${event.connectionId}]: $reason")

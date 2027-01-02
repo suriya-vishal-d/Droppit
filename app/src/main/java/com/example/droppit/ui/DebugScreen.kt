@@ -122,6 +122,38 @@ fun DebugScreen(
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
+        Text("Incoming Requests (${state.pendingRequests.size})")
+        if (state.pendingRequests.isEmpty()) {
+            Text("None", modifier = Modifier.padding(vertical = 4.dp))
+        } else {
+            state.pendingRequests.forEach { request ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${request.host}:${request.port}",
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { vm.acceptConnection(request.connectionId) },
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
+                        Text("Accept")
+                    }
+                    Button(
+                        onClick = { vm.rejectConnection(request.connectionId) }
+                    ) {
+                        Text("Reject")
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
         Text("Current connectionId: ${state.currentConnectionId ?: "none"}")
         OutlinedTextField(
             value = messageText,

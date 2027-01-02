@@ -31,6 +31,12 @@ import java.util.concurrent.atomic.AtomicInteger
 sealed interface TcpEvent {
     data class ServerStarted(val port: Int) : TcpEvent
 
+    data class ConnectionRequested(
+        val connectionId: String,
+        val host: String,
+        val port: Int
+    ) : TcpEvent
+
     data class Connected(
         val connectionId: String,
         val host: String,
@@ -72,6 +78,7 @@ class TcpConnectionManager {
     private var acceptJob: Job? = null
 
     private val connections = ConcurrentHashMap<String, ClientConnection>()
+    private val pendingConnections = ConcurrentHashMap<String, ClientConnection>()
     private val connectionCounter = AtomicInteger(0)
 
     suspend fun startServer(): Int = withContext(Dispatchers.IO) {
@@ -150,6 +157,30 @@ class TcpConnectionManager {
         }
     }
 
+    fun acceptConnection(connectionId: String) {
+        val connection = pendingConnections.remove(connectionId) ?: return
+        if (connection.closed.get() || connection.socket.isClosed) {
+            return
+        }
+        connections[connection.id] = connection
+        emitEvent(
+            TcpEvent.Connected(
+                connectionId = connection.id,
+                host = connection.host,
+                port = connection.port,
+                isIncoming = true
+            )
+        )
+        connection.readerJob = scope.launch {
+            readLoop(connection)
+        }
+    }
+
+    fun rejectConnection(connectionId: String) {
+        val connection = pendingConnections.remove(connectionId) ?: return
+        closeConnection(connection, reason = "Rejected locally")
+    }
+
     fun disconnect(connectionId: String) {
         val connection = connections[connectionId] ?: return
         closeConnection(connection, reason = "Disconnected locally")
@@ -161,6 +192,12 @@ class TcpConnectionManager {
         acceptJob?.cancel()
         acceptJob = null
         closeQuietly(server)
+
+        val pending = pendingConnections.values.toList()
+        pendingConnections.clear()
+        for (connection in pending) {
+            closeConnection(connection, reason = "Closed locally")
+        }
 
         val activeConnections = connections.values.toList()
         connections.clear()
@@ -186,7 +223,7 @@ class TcpConnectionManager {
             }
 
             try {
-                registerConnection(clientSocket, isIncoming = true)
+                queueIncomingConnection(clientSocket)
             } catch (e: IOException) {
                 closeQuietly(clientSocket)
                 emitEvent(
@@ -199,7 +236,38 @@ class TcpConnectionManager {
         }
     }
 
+    private fun queueIncomingConnection(socket: Socket): ClientConnection {
+        val connection = createConnection(socket)
+        pendingConnections[connection.id] = connection
+        emitEvent(
+            TcpEvent.ConnectionRequested(
+                connectionId = connection.id,
+                host = connection.host,
+                port = connection.port
+            )
+        )
+        return connection
+    }
+
     private fun registerConnection(socket: Socket, isIncoming: Boolean): ClientConnection {
+        val connection = createConnection(socket)
+        connections[connection.id] = connection
+        emitEvent(
+            TcpEvent.Connected(
+                connectionId = connection.id,
+                host = connection.host,
+                port = connection.port,
+                isIncoming = isIncoming
+            )
+        )
+
+        connection.readerJob = scope.launch {
+            readLoop(connection)
+        }
+        return connection
+    }
+
+    private fun createConnection(socket: Socket): ClientConnection {
         socket.tcpNoDelay = true
         val host = socket.inetAddress?.hostAddress ?: "unknown"
         val port = socket.port
@@ -208,7 +276,7 @@ class TcpConnectionManager {
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
         val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
 
-        val connection = ClientConnection(
+        return ClientConnection(
             id = id,
             host = host,
             port = port,
@@ -216,14 +284,6 @@ class TcpConnectionManager {
             input = input,
             output = output
         )
-
-        connections[id] = connection
-        emitEvent(TcpEvent.Connected(connectionId = id, host = host, port = port, isIncoming = isIncoming))
-
-        connection.readerJob = scope.launch {
-            readLoop(connection)
-        }
-        return connection
     }
 
     private suspend fun readLoop(connection: ClientConnection) {
