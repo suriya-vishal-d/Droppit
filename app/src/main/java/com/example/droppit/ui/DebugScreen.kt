@@ -154,6 +154,9 @@ fun DebugScreen(
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
+        if (state.awaitingApprovalId != null) {
+            Text("Waiting for response (${state.awaitingApprovalId})...")
+        }
         Text("Current connectionId: ${state.currentConnectionId ?: "none"}")
         OutlinedTextField(
             value = messageText,
@@ -177,7 +180,7 @@ fun DebugScreen(
             }
             Button(
                 onClick = { vm.disconnect() },
-                enabled = state.currentConnectionId != null
+                enabled = state.currentConnectionId != null || state.awaitingApprovalId != null
             ) {
                 Text("Disconnect")
             }

@@ -33,6 +33,7 @@ data class DebugUiState(
     val isStarted: Boolean = false,
     val peers: List<Peer> = emptyList(),
     val pendingRequests: List<PendingRequest> = emptyList(),
+    val awaitingApprovalId: String? = null,
     val currentConnectionId: String? = null,
     val logs: List<String> = emptyList()
 )
@@ -112,8 +113,7 @@ class DebugViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
-                val connectionId = tcpManager.connect(trimmedHost, port)
-                _uiState.update { it.copy(currentConnectionId = connectionId) }
+                tcpManager.connect(trimmedHost, port)
             } catch (_: Exception) {
                 // Error event is already emitted by TcpConnectionManager.
             }
@@ -156,7 +156,7 @@ class DebugViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnect() {
-        val connectionId = _uiState.value.currentConnectionId ?: return
+        val connectionId = _uiState.value.currentConnectionId ?: _uiState.value.awaitingApprovalId ?: return
         tcpManager.disconnect(connectionId)
     }
 
@@ -169,6 +169,11 @@ class DebugViewModel(application: Application) : AndroidViewModel(application) {
             is TcpEvent.ServerStarted -> {
                 _uiState.update { it.copy(serverPort = event.port) }
                 appendLog("TCP ServerStarted: port ${event.port}")
+            }
+
+            is TcpEvent.AwaitingApproval -> {
+                _uiState.update { it.copy(awaitingApprovalId = event.connectionId) }
+                appendLog("TCP Waiting for approval: ${event.connectionId}")
             }
 
             is TcpEvent.ConnectionRequested -> {
@@ -186,6 +191,7 @@ class DebugViewModel(application: Application) : AndroidViewModel(application) {
             is TcpEvent.Connected -> {
                 _uiState.update { state ->
                     state.copy(
+                        awaitingApprovalId = if (state.awaitingApprovalId == event.connectionId) null else state.awaitingApprovalId,
                         currentConnectionId = event.connectionId,
                         pendingRequests = state.pendingRequests.filterNot { it.connectionId == event.connectionId }
                     )
@@ -201,6 +207,7 @@ class DebugViewModel(application: Application) : AndroidViewModel(application) {
             is TcpEvent.Disconnected -> {
                 _uiState.update { state ->
                     state.copy(
+                        awaitingApprovalId = if (state.awaitingApprovalId == event.connectionId) null else state.awaitingApprovalId,
                         currentConnectionId = if (state.currentConnectionId == event.connectionId) null else state.currentConnectionId,
                         pendingRequests = state.pendingRequests.filterNot { it.connectionId == event.connectionId }
                     )

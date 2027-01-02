@@ -31,6 +31,12 @@ import java.util.concurrent.atomic.AtomicInteger
 sealed interface TcpEvent {
     data class ServerStarted(val port: Int) : TcpEvent
 
+    data class AwaitingApproval(
+        val connectionId: String,
+        val host: String,
+        val port: Int
+    ) : TcpEvent
+
     data class ConnectionRequested(
         val connectionId: String,
         val host: String,
@@ -108,7 +114,7 @@ class TcpConnectionManager {
         val socket = Socket()
         try {
             socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-            val connection = registerConnection(socket, isIncoming = false)
+            val connection = queueOutgoingConnection(socket)
             connection.id
         } catch (e: CancellationException) {
             closeQuietly(socket)
@@ -162,27 +168,57 @@ class TcpConnectionManager {
         if (connection.closed.get() || connection.socket.isClosed) {
             return
         }
-        connections[connection.id] = connection
-        emitEvent(
-            TcpEvent.Connected(
-                connectionId = connection.id,
-                host = connection.host,
-                port = connection.port,
-                isIncoming = true
-            )
-        )
-        connection.readerJob = scope.launch {
-            readLoop(connection)
+        scope.launch {
+            try {
+                writeFrame(connection, CONTROL_ACCEPT.toByteArray(Charsets.UTF_8))
+                if (connection.closed.get() || connection.socket.isClosed) {
+                    return@launch
+                }
+                connections[connection.id] = connection
+                emitEvent(
+                    TcpEvent.Connected(
+                        connectionId = connection.id,
+                        host = connection.host,
+                        port = connection.port,
+                        isIncoming = true
+                    )
+                )
+                connection.readerJob = scope.launch {
+                    readLoop(connection)
+                }
+            } catch (e: CancellationException) {
+                closeConnection(connection, reason = "Closed locally")
+                throw e
+            } catch (e: IOException) {
+                emitEvent(
+                    TcpEvent.Error(
+                        message = "Failed to accept ${connection.id}: ${e.message}",
+                        connectionId = connection.id,
+                        cause = e
+                    )
+                )
+                closeConnection(connection, reason = "Accept send failed: ${e.message}")
+            }
         }
     }
 
     fun rejectConnection(connectionId: String) {
         val connection = pendingConnections.remove(connectionId) ?: return
-        closeConnection(connection, reason = "Rejected locally")
+        scope.launch {
+            try {
+                if (!connection.closed.get() && !connection.socket.isClosed) {
+                    writeFrame(connection, CONTROL_REJECT.toByteArray(Charsets.UTF_8))
+                }
+            } catch (_: IOException) {
+                // Best effort; socket will be closed below regardless.
+            } finally {
+                closeConnection(connection, reason = "Rejected locally")
+            }
+        }
     }
 
     fun disconnect(connectionId: String) {
-        val connection = connections[connectionId] ?: return
+        val connection = connections[connectionId] ?: pendingConnections[connectionId] ?: return
         closeConnection(connection, reason = "Disconnected locally")
     }
 
@@ -233,6 +269,106 @@ class TcpConnectionManager {
                     )
                 )
             }
+        }
+    }
+
+    private fun queueOutgoingConnection(socket: Socket): ClientConnection {
+        val connection = createConnection(socket)
+        pendingConnections[connection.id] = connection
+        emitEvent(
+            TcpEvent.AwaitingApproval(
+                connectionId = connection.id,
+                host = connection.host,
+                port = connection.port
+            )
+        )
+        connection.readerJob = scope.launch {
+            awaitApproval(connection)
+        }
+        return connection
+    }
+
+    private suspend fun awaitApproval(connection: ClientConnection) {
+        var disconnectReason: String? = null
+        var accepted = false
+        try {
+            val length = connection.input.readInt()
+            if (length <= 0 || length > MAX_MESSAGE_BYTES) {
+                disconnectReason = "Invalid handshake frame length: $length"
+                emitEvent(
+                    TcpEvent.Error(
+                        message = "Rejected handshake frame with invalid length ($length bytes)",
+                        connectionId = connection.id
+                    )
+                )
+                return
+            }
+
+            val payload = ByteArray(length)
+            connection.input.readFully(payload)
+            val response = payload.toString(Charsets.UTF_8)
+
+            when (response) {
+                CONTROL_ACCEPT -> {
+                    val removed = pendingConnections.remove(connection.id)
+                    if (removed == null || connection.closed.get() || connection.socket.isClosed) {
+                        return
+                    }
+                    accepted = true
+                    connections[connection.id] = connection
+                    emitEvent(
+                        TcpEvent.Connected(
+                            connectionId = connection.id,
+                            host = connection.host,
+                            port = connection.port,
+                            isIncoming = false
+                        )
+                    )
+                    readLoop(connection)
+                }
+
+                CONTROL_REJECT -> {
+                    disconnectReason = "Rejected by peer"
+                }
+
+                else -> {
+                    disconnectReason = "Unexpected handshake response"
+                    emitEvent(
+                        TcpEvent.Error(
+                            message = "Unexpected handshake response from ${connection.id}: $response",
+                            connectionId = connection.id
+                        )
+                    )
+                }
+            }
+        } catch (_: EOFException) {
+            disconnectReason = "Remote closed connection before accepting"
+        } catch (e: CancellationException) {
+            disconnectReason = disconnectReason ?: "Closed locally"
+            throw e
+        } catch (e: IOException) {
+            if (!connection.closed.get()) {
+                disconnectReason = e.message ?: "I/O error"
+                emitEvent(
+                    TcpEvent.Error(
+                        message = "Handshake error on ${connection.id}: ${e.message}",
+                        connectionId = connection.id,
+                        cause = e
+                    )
+                )
+            }
+        } finally {
+            if (!accepted) {
+                closeConnection(connection, reason = disconnectReason)
+            }
+        }
+    }
+
+    private suspend fun writeFrame(connection: ClientConnection, payload: ByteArray) {
+        connection.writeMutex.withLock {
+            connection.output.writeInt(payload.size)
+            connection.output.write(payload)
+            connection.output.flush()
         }
     }
 
@@ -352,6 +488,7 @@ class TcpConnectionManager {
             return
         }
         connections.remove(connection.id)
+        pendingConnections.remove(connection.id)
         connection.readerJob?.cancel()
         closeQuietly(connection.socket)
         emitEvent(
@@ -398,5 +535,7 @@ class TcpConnectionManager {
         const val CONNECT_TIMEOUT_MS = 5_000
         const val MAX_MESSAGE_BYTES = 64 * 1024 // 64 KB cap for short text messages
         private const val EVENT_BUFFER_CAPACITY = 64
+        private const val CONTROL_ACCEPT = "__DROPPIT_ACCEPT__"
+        private const val CONTROL_REJECT = "__DROPPIT_REJECT__"
     }
 }
